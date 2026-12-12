@@ -140,7 +140,7 @@ video {
 <body>
 <div class="container">
 
-  <h2>商品登録スキャナー</h2>
+  <h2>商品登録スキャナー <small style="font-size:11px;color:#666">OCR v3</small></h2>
 
   <div class="mode-buttons">
     <button class="primary" id="barcodeModeButton"
@@ -212,6 +212,8 @@ video {
       <p class="small">画像を指でドラッグして読み取り範囲を指定してください。初期状態は画像全体です。</p>
       <canvas id="cropCanvas" aria-label="読み取り範囲" style="width:100%;display:block;touch-action:none;border-radius:10px"></canvas>
       <button class="secondary" onclick="resetCrop()">範囲をリセット</button>
+      <label for="ocrLayout">読み取り対象</label><select id="ocrLayout"><option value="product">商品名優先（大きな文字）</option><option value="line">横一行（商品名だけを囲む）</option><option value="all">全文</option></select>
+      <label for="ocrTilt">傾き補正（度・手動調整）</label><input id="ocrTilt" type="range" min="-15" max="15" step="1" value="0" oninput="document.getElementById('tiltValue').textContent=this.value+'°'" style="width:100%"><output id="tiltValue">0°</output>
       <label for="ocrDirection">文字の方向</label>
       <select id="ocrDirection"><option value="auto">自動（横書き＋縦書き）</option><option value="horizontal">横書き</option><option value="vertical">縦書き</option></select>
       <label for="ocrQuality">認識方式</label>
@@ -225,6 +227,7 @@ video {
         複数選択した場合は、チェックした順番につなげます。
       </div>
       <div id="candidateList" class="candidate-list"></div>
+      <label for="editedProduct">商品名の最終確認・直接編集</label><input id="editedProduct" style="width:100%;padding:12px;font-size:16px;border:1px solid #cbd0d8;border-radius:8px" placeholder="商品名を修正・入力" oninput="document.getElementById('confirmCandidateButton').disabled=!this.value.trim()">
       <button class="secondary hidden" id="showLowButton" onclick="showLowCandidates()">低信頼度の候補も表示</button>
       <button class="primary" id="confirmCandidateButton"
         onclick="sendSelectedCandidate()" disabled>
@@ -575,6 +578,7 @@ function renderOcrCandidates() {
     order.className = "candidate-order";
 
     const name = document.createElement("span");
+    checkbox.checked = selectedCandidateIndices.includes(index);
     name.textContent = candidate + (candidateScores[index] == null ? "" : ` （${Math.round(candidateScores[index])}%）`);
     if (hideLow && isLowCandidate(index)) label.classList.add("hidden");
 
@@ -588,6 +592,7 @@ function renderOcrCandidates() {
         );
       }
 
+      document.getElementById("editedProduct").value = selectedCandidateIndices.map(i=>ocrCandidates[i]).join("");
       updateCandidateSelection();
     });
 
@@ -613,20 +618,18 @@ function updateCandidateSelection() {
       : "";
   });
 
-  confirmButton.disabled = selectedCandidateIndices.length === 0;
+  confirmButton.disabled = !document.getElementById("editedProduct").value.trim();
 }
 
 function sendSelectedCandidate() {
-  if (!selectedCandidateIndices.length) {
+  if (!document.getElementById("editedProduct").value.trim()) {
     document.getElementById("ocrStatus").textContent =
       "登録する商品名の行を1つ以上選択してください。";
     return;
   }
 
   // 選択した順番で商品名を連結する（間に空白や改行は入れない）。
-  const productName = selectedCandidateIndices
-    .map(index => ocrCandidates[index])
-    .join("");
+  const productName = document.getElementById("editedProduct").value.trim();
 
   document.getElementById("ocrStatus").textContent =
     "選択した行をつなげて登録画面に反映しています。\n" +
@@ -666,6 +669,7 @@ let crop = {x:0,y:0,w:1,h:1}, dragStart = null;
 let candidateScores = [], hideLow = true;
 function clearOcrResults() {
   ocrCandidates = []; candidateScores = []; selectedCandidateIndices = [];
+  document.getElementById("editedProduct").value="";
   document.getElementById("candidateArea").classList.add("hidden");
   document.getElementById("candidateList").replaceChildren();
   document.getElementById("confirmCandidateButton").disabled = true;
@@ -692,71 +696,91 @@ cropCanvas.addEventListener("pointerdown",e=>{ if(ocrSending||!e.isPrimary)retur
 cropCanvas.addEventListener("pointermove",e=>{ if(!dragStart||!e.isPrimary)return; const q=cropPoint(e); crop={x:Math.min(q.x,dragStart.x),y:Math.min(q.y,dragStart.y),w:Math.abs(q.x-dragStart.x),h:Math.abs(q.y-dragStart.y)}; drawCrop(); });
 function finishCrop(e) { if(!e.isPrimary||!dragStart)return; dragStart=null; if(crop.w<.02||crop.h<.02)resetCrop(); }
 cropCanvas.addEventListener("pointerup",finishCrop);cropCanvas.addEventListener("pointercancel",finishCrop);
-function makeOcrCanvas(corrected) {
+// Each pass uses the original crop, never the previous processed image.
+function makeOcrCanvas(kind, angle=0) {
   const img=document.getElementById("photoPreview"), sw=Math.max(1,img.naturalWidth*crop.w),sh=Math.max(1,img.naturalHeight*crop.h);
-  const scale=Math.min(2,2200/Math.max(sw,sh),Math.sqrt(3200000/(sw*sh)));
-  const c=document.createElement("canvas"), pad=20;
-  const w=Math.max(1,Math.round(sw*scale)),h=Math.max(1,Math.round(sh*scale));
-  c.width=w+2*pad;c.height=h+2*pad;
-  const ctx=c.getContext("2d",{willReadFrequently:true});ctx.fillStyle="#fff";ctx.fillRect(0,0,c.width,c.height);
-  ctx.drawImage(img,img.naturalWidth*crop.x,img.naturalHeight*crop.y,sw,sh,pad,pad,w,h);
-  if(corrected){
-    const im=ctx.getImageData(pad,pad,w,h), d=im.data,hist=new Uint32Array(256);
-    for(let i=0;i<d.length;i+=4){const g=Math.round(.299*d[i]+.587*d[i+1]+.114*d[i+2]);d[i]=d[i+1]=d[i+2]=g;hist[g]++;}
-    let lo=0,hi=255,n=0;const cut=w*h*.025;
-    while(lo<255 && n+hist[lo]<cut)n+=hist[lo++];n=0;
-    while(hi>lo && n+hist[hi]<cut)n+=hist[hi--];
-    if(hi-lo>10)for(let i=0;i<d.length;i+=4){const g=Math.max(0,Math.min(255,(d[i]-lo)*255/(hi-lo)));d[i]=d[i+1]=d[i+2]=g;}
-    ctx.putImageData(im,pad,pad);
+  const scale=Math.min(3,2400/Math.max(sw,sh),Math.sqrt(3200000/(sw*sh)));
+  const w=Math.max(1,Math.round(sw*scale)),h=Math.max(1,Math.round(sh*scale)),pad=24;
+  const c=document.createElement("canvas"); c.width=w;c.height=h;
+  const ctx=c.getContext("2d",{willReadFrequently:true});
+  ctx.fillStyle="#fff";ctx.fillRect(0,0,w,h);ctx.drawImage(img,img.naturalWidth*crop.x,img.naturalHeight*crop.y,sw,sh,0,0,w,h);
+  if(kind!=="original") {
+    const im=ctx.getImageData(0,0,w,h),d=im.data,g=new Uint8Array(w*h),hist=new Uint32Array(256);
+    for(let i=0,j=0;i<d.length;i+=4,j++){
+      // Red channel emphasizes blue ink on pale backgrounds; green is an alternate channel.
+      const v=kind==="red"?d[i]:kind==="green"?d[i+1]:Math.round(.299*d[i]+.587*d[i+1]+.114*d[i+2]);g[j]=v;hist[v]++;
+    }
+    let lo=0,hi=255,n=0;const cut=w*h*.02;
+    while(lo<255&&n+hist[lo]<cut)n+=hist[lo++];n=0;
+    while(hi>lo&&n+hist[hi]<cut)n+=hist[hi--];
+    if(hi-lo>10)for(let j=0;j<g.length;j++)g[j]=Math.max(0,Math.min(255,Math.round((g[j]-lo)*255/(hi-lo))));
+    if(kind==="adaptive"||kind==="red"||kind==="green"){
+      const stride=w+1, integral=new Float64Array(stride*(h+1));
+      for(let y=1;y<=h;y++){let sum=0;for(let x=1;x<=w;x++){sum+=g[(y-1)*w+x-1];integral[y*stride+x]=integral[(y-1)*stride+x]+sum;}}
+      const radius=Math.max(8,Math.min(50,Math.round(Math.min(w,h)/14)));
+      for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+        const x0=Math.max(0,x-radius),x1=Math.min(w,x+radius+1),y0=Math.max(0,y-radius),y1=Math.min(h,y+radius+1);
+        const mean=(integral[y1*stride+x1]-integral[y0*stride+x1]-integral[y1*stride+x0]+integral[y0*stride+x0])/((x1-x0)*(y1-y0));
+        const j=y*w+x;g[j]=g[j]<mean-15?0:255;
+      }
+    }
+    for(let j=0;j<g.length;j++)d[j*4]=d[j*4+1]=d[j*4+2]=g[j];ctx.putImageData(im,0,0);
   }
-  return c;
+  const out=document.createElement("canvas"),r=angle*Math.PI/180;
+  out.width=Math.ceil(Math.abs(w*Math.cos(r))+Math.abs(h*Math.sin(r)))+2*pad;
+  out.height=Math.ceil(Math.abs(w*Math.sin(r))+Math.abs(h*Math.cos(r)))+2*pad;
+  const o=out.getContext("2d");o.fillStyle="#fff";o.fillRect(0,0,out.width,out.height);o.translate(out.width/2,out.height/2);o.rotate(r);o.drawImage(c,-w/2,-h/2);c.width=c.height=1;return out;
 }
-function isLowCandidate(i){return candidateScores[i]!=null && candidateScores[i]<55;}
+function isLowCandidate(i){return (document.getElementById("ocrLayout").value==="all"||i>=3) && candidateScores[i]!=null && candidateScores[i]<55;}
 function showLowCandidates(){hideLow=false;document.querySelectorAll("#candidateList .candidate-item").forEach(el=>el.classList.remove("hidden"));document.getElementById("showLowButton").classList.add("hidden");}
-function normalizeLine(text){return String(text||"").trim().replace(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]) +(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/gu,"$1");}
-function collectLines(data, results){
+function normalizeLine(text){return String(text||"").trim().replace(/([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー])\s+(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー])/gu,"$1").replace(/(\d)\s+(?=(?:mg|ml|kg|g|mL|L)\b)/gi,"$1");}
+function collectLines(data, results, canvas, group, passId){
   const lines=(data.blocks||[]).flatMap(b=>(b.paragraphs||[]).flatMap(p=>p.lines||[]));
   const entries=lines.length?lines:String(data.text||"").split(/\r?\n/).map(text=>({text,confidence:null}));
-  for(const line of entries){const text=normalizeLine(line.text);if(!/[\p{L}\p{N}]/u.test(text))continue;const score=Number.isFinite(line.confidence)?line.confidence:null;
-    const key=text.normalize("NFKC");const old=results.get(key);if(!old||(score??-1)>(old.score??-1))results.set(key,{text,score});}
+  for(const line of entries){
+    const text=normalizeLine(line.text);if(!/[\p{L}\p{N}]/u.test(text))continue;
+    const score=Number.isFinite(line.confidence)?line.confidence:null;
+    const box=line.bbox;const size=box?Math.max(0,group==="vertical"?(box.x1-box.x0)/canvas.width:(box.y1-box.y0)/canvas.height):0;
+    const key=text.normalize("NFKC"),old=results.get(key);
+    if(old){old.passes.add(passId);old.size=Math.max(old.size,size);if((score??-1)>(old.score??-1)){old.score=score;old.text=text;}}
+    else results.set(key,{text,score,size,passes:new Set([passId])});
+  }
 }
-async function recognizePhoto() {
+function rankCandidate(x,layout){
+  const len=Array.from(x.text).length;
+  if(layout==="all")return x.score??0;
+  return (x.score??35)*.45+Math.min(1,x.size/.12)*45+Math.min(3,x.passes.size)*5+Math.min(len,12)*.8-(len===1?20:0);
+}
+async function recognizePhoto(){
   const status=document.getElementById("ocrStatus"),img=document.getElementById("photoPreview");
-  if(!selectedPhoto||!img.naturalWidth){status.textContent="先に写真を選択してください。";return;}
-  if(ocrSending)return;
+  if(!selectedPhoto||!img.naturalWidth){status.textContent="先に写真を選択してください。";return;}if(ocrSending)return;
   const controls=[...document.querySelectorAll("#cropTools button,#cropTools select,#cropTools input,#photoInput,#retryOcrButton")];
-  const direction=document.getElementById("ocrDirection").value,multi=document.getElementById("ocrQuality").value==="multi";
-  hideLow=document.getElementById("filterLow").checked;
-  ocrSending=true;controls.forEach(c=>c.disabled=true);clearOcrResults();
-  const results=new Map(), errors=[]; let pass=0;
+  const layout=document.getElementById("ocrLayout").value, direction=layout==="line"?"horizontal":document.getElementById("ocrDirection").value,multi=document.getElementById("ocrQuality").value==="multi",angle=Number(document.getElementById("ocrTilt").value)||0;
+  hideLow=document.getElementById("filterLow").checked;ocrSending=true;controls.forEach(c=>c.disabled=true);clearOcrResults();
+  const results=new Map(),errors=[];let pass=0;
   const groups=direction==="auto"?["horizontal","vertical"]:[direction];
-  const total=groups.length*(multi?2:1);
-  try {
+  const plans=groups.map(group=>({group,passes:group==="vertical"?(multi?[["gray","5"],["original","5"]]:[["gray","5"]]):layout==="line"?(multi?[["original","7"],["gray","7"],["adaptive","7"],["red","7"],["green","7"]]:[["gray","7"]]):multi?[["original","11"],["gray","6"],["adaptive","11"],["red","11"],["green","11"]]:[["gray","11"]]}));
+  const total=plans.reduce((n,p)=>n+p.passes.length,0);
+  try{
     await loadOcrLibrary();
-    for(const group of groups){
-      try {
-        status.textContent="高精度学習データを準備しています… "+group;
-        ocrWorker=await Tesseract.createWorker(group==="vertical"?["jpn_vert"]:["jpn","eng"],1,{
-          langPath:"https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/4.1.0",gzip:false,cachePath:"jan-ocr-best-4.1.0",
-          logger:m=>{status.textContent=`${group==="vertical"?"縦書き":"横書き"} ${Math.min(pass+1,total)}/${total}：${m.status==="recognizing text"?"文字認識":"準備中"} ${Math.round((m.progress||0)*100)}%`;}
-        });
-        for(const corrected of (multi?[false,true]:[true])){
-          const canvas=makeOcrCanvas(corrected);
-          try{
-            await ocrWorker.setParameters({tessedit_pageseg_mode:group==="vertical"?"5":(multi&&!corrected?"11":"6"),user_defined_dpi:"300"});
-            const {data}=await ocrWorker.recognize(canvas,{}, {text:true,blocks:true});collectLines(data,results);
-          }catch(e){errors.push(String(e.message||e));}finally{canvas.width=canvas.height=1;pass++;}
+    for(const {group,passes} of plans){
+      try{
+        status.textContent="高精度学習データを準備しています…";
+        ocrWorker=await Tesseract.createWorker(group==="vertical"?["jpn_vert"]:["jpn","eng"],1,{langPath:"https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/4.1.0",gzip:false,cachePath:"jan-ocr-best-4.1.0",logger:m=>{status.textContent=`${group==="vertical"?"縦書き":"横書き"} ${Math.min(pass+1,total)}/${total}：${m.status==="recognizing text"?"文字認識":"準備中"} ${Math.round((m.progress||0)*100)}%`;}});
+        for(const [kind,psm] of passes){let canvas;
+          try{canvas=makeOcrCanvas(kind,angle);await ocrWorker.setParameters({tessedit_pageseg_mode:psm,user_defined_dpi:"300"});const {data}=await ocrWorker.recognize(canvas,{}, {text:true,blocks:true});collectLines(data,results,canvas,group,pass);}
+          catch(e){errors.push(String(e.message||e));}finally{if(canvas)canvas.width=canvas.height=1;pass++;}
         }
-      }catch(e){errors.push(String(e.message||e));pass+=multi?2:1;}
+      }catch(e){errors.push(String(e.message||e));pass+=passes.length;}
       finally{if(ocrWorker){try{await ocrWorker.terminate();}catch(_){}ocrWorker=null;}}
     }
-    const candidates=[...results.values()].sort((a,b)=>(b.score??-1)-(a.score??-1));
+    const candidates=[...results.values()].sort((a,b)=>rankCandidate(b,layout)-rankCandidate(a,layout));
     if(!candidates.length)throw new Error(errors.length?errors.join(" / "):"文字を読み取れませんでした。範囲を絞って再試行してください。");
     ocrCandidates=candidates.map(x=>x.text);candidateScores=candidates.map(x=>x.score);
     if(ocrCandidates.every((_,i)=>isLowCandidate(i)))hideLow=false;
     renderOcrCandidates();document.getElementById("candidateArea").classList.remove("hidden");
-    status.textContent=`文字認識完了：${ocrCandidates.length}候補。信頼度は目安です。商品名を確認して選択してください。`+(errors.length?"\n一部の認識処理に失敗しました："+errors.join(" / "):"");
-  }catch(e){status.textContent="文字認識に失敗しました。\n"+(e.message||e);}
+    status.textContent=`文字認識完了：${ocrCandidates.length}候補。${layout==="all"?"信頼度順":"文字サイズ・信頼度・複数解析の一致を考慮した順"}。商品名を確認・編集してください。`+(errors.length?"\n一部の認識処理に失敗しました："+errors.join(" / "):"");
+  }catch(e){status.textContent="文字認識に失敗しました。\n"+(e.message||e);document.getElementById("candidateArea").classList.remove("hidden");}
   finally{ocrSending=false;controls.forEach(c=>c.disabled=false);document.getElementById("retryOcrButton").classList.remove("hidden");}
 }
 
