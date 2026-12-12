@@ -132,6 +132,13 @@ video {
   border-color: #1769aa;
   background: #eef6fc;
 }
+.ocr-page-title {
+  margin: 0 0 18px;
+  text-align: center;
+  font-size: 28px;
+  font-weight: 700;
+  color: #123;
+}
 textarea {width:100%;min-height:115px;padding:12px;border:1px solid #bbb;border-radius:9px;font:inherit;font-size:16px;resize:vertical;} .section{background:white;border-radius:12px;padding:14px;margin:12px 0;} .seg{display:flex;gap:8px;} .seg button{flex:1;} .candidate-item span:last-child{overflow-wrap:anywhere;min-width:0;} .section h3{margin:0 0 12px;font-size:17px;} .section p{margin:8px 0;}
 </style>
 </head>
@@ -139,19 +146,23 @@ textarea {width:100%;min-height:115px;padding:12px;border:1px solid #bbb;border-
 <body>
 <div class="container">
 
-  <h2>商品登録スキャナー</h2>
+  <div id="scannerTopHeader">
+    <h2 id="pageTitle">商品登録スキャナー</h2>
 
-  <div class="mode-buttons">
-    <button class="primary" id="barcodeModeButton"
-      onclick="switchMode('barcode')">
-      バーコード読み取り
-    </button>
+    <div class="mode-buttons" id="modeButtons">
+      <button class="primary" id="barcodeModeButton"
+        onclick="switchMode('barcode')">
+        バーコード読み取り
+      </button>
 
-    <button class="secondary" id="ocrModeButton"
-      onclick="switchMode('ocr')">
-      商品名OCR
-    </button>
+      <button class="secondary" id="ocrModeButton"
+        onclick="switchMode('ocr')">
+        商品名OCR
+      </button>
+    </div>
   </div>
+
+  <div id="ocrPageTitle" class="ocr-page-title hidden">商品名OCR</div>
 
   <div id="barcodeArea">
 
@@ -189,7 +200,7 @@ textarea {width:100%;min-height:115px;padding:12px;border:1px solid #bbb;border-
     <div class="status" id="ocrStatus" role="status">ショートカットを起動して商品を撮影してください。</div>
     <button class="primary" id="launchOcr">商品名を読み取る・撮影</button>
     <details class="section" id="setup"><summary>OCR初期設定・再設定</summary>
-      <p class="small">初回のみ専用ショートカット「商品登録OCR」を追加してください。バージョン 1.0.0</p>
+      <p class="small">初回のみ専用ショートカット「商品登録OCR」を追加してください。バージョン 1.0.2</p>
       <button class="secondary" id="installOcr">ショートカットを追加する</button>
       <button class="secondary" id="testOcr">動作テスト（撮影）</button>
       <p class="small" id="setupStatus"></p>
@@ -293,6 +304,12 @@ function setModeView() {
     .classList.toggle("hidden", !isBarcode);
 
   document.getElementById("ocrArea")
+    .classList.toggle("hidden", isBarcode);
+
+  document.getElementById("scannerTopHeader")
+    .classList.toggle("hidden", !isBarcode);
+
+  document.getElementById("ocrPageTitle")
     .classList.toggle("hidden", isBarcode);
 
   document.getElementById("barcodeModeButton").className =
@@ -481,7 +498,7 @@ async function stopBarcodeCamera(showMessage) {
 
 // Apple Shortcuts OCR: no external OCR library.
 const SHORTCUT_NAME = "商品登録OCR";
-const SHORTCUT_VERSION = "1.0.0";
+const SHORTCUT_VERSION = "1.0.2";
 const SHORTCUT_SHARE_URL = "https://www.icloud.com/shortcuts/99cc3d96779a4fa294b37aab77c461cf";
 const $ = id => document.getElementById(id);
 let lines = [], chosen = [], generatedRaw = "", separator = "", finalEdited = false;
@@ -502,7 +519,20 @@ function render(){const root=$("candidateList");root.replaceChildren();lines.for
 function regenerate(force=false){if(!force && finalEdited&&!confirm("手修正した商品名と選択状態をリセットしますか？"))return;generatedRaw=$("raw").value;lines=generatedRaw.split(/\r\n|\r|\n/).map(s=>s.trim()).filter(Boolean);chosen=[];finalEdited=false;$("finalName").value="";render();refreshFinal();}
 function setSpace(value){const old=separator;separator=value;if(!rebuildFinal())separator=old;for(const [id,v] of [["noSpace",""],["withSpace"," "]]){$(id).className=separator===v?"primary":"secondary";$(id).setAttribute("aria-pressed",String(separator===v));}}
 $("noSpace").onclick=()=>setSpace("");$("withSpace").onclick=()=>setSpace(" ");$("regen").onclick=()=>regenerate();$("raw").oninput=refreshFinal;$("finalName").oninput=()=>{finalEdited=true;refreshFinal();};$("resetSelection").onclick=()=>{const old=chosen;chosen=[];if(!rebuildFinal())chosen=old;render();};
-$("confirmCandidateButton").onclick=()=>{if($("raw").value!==generatedRaw)return;const text=$("finalName").value.trim();if(text&&sendToApp("OCR_TEXT_SELECTED",{text}))$("ocrStatus").textContent="登録画面へ送信しました。";};
+function closeAfterOcrSelection(){
+  $("ocrStatus").textContent = "商品登録画面へ戻ります…";
+  setTimeout(() => {
+    try { window.close(); } catch (_) {}
+  }, 250);
+}
+$("confirmCandidateButton").onclick=()=>{
+  if($("raw").value!==generatedRaw)return;
+  const text=$("finalName").value.trim();
+  if(text&&sendToApp("OCR_TEXT_SELECTED",{text})){
+    $("ocrStatus").textContent="商品登録画面へ反映しました。戻ります…";
+    closeAfterOcrSelection();
+  }
+};
 $("installOcr").onclick=()=>{if(!/^https:\/\/www\.icloud\.com\/shortcuts\/[a-zA-Z0-9]+$/.test(SHORTCUT_SHARE_URL)){alert("配布リンクが未設定です。管理者に確認してください。");return;}window.open(SHORTCUT_SHARE_URL,"_blank","noopener");};
 function launchOcr(isTest=false){if(!token||!validParentOrigin()){alert("商品登録画面から開いてください。");return;}if(($("raw").value||$("finalName").value)&&!confirm("新しい撮影結果で現在の候補を置き換えますか？"))return;pending=crypto.randomUUID();activeProduction=isTest?"":pending;writeStore(sessionKey+":pending",pending);const callback=kind=>{const u=new URL("ocr-return.html",location.href);u.searchParams.set("session",token);u.searchParams.set("request",pending);u.searchParams.set("callback",kind);u.searchParams.set("purpose",isTest?"test":"production");u.searchParams.set("origin",appOrigin);if(relayRequest)u.searchParams.set("root",relayRequest);return u.href;};const q=new URLSearchParams({name:SHORTCUT_NAME,"x-success":callback("success"),"x-cancel":callback("cancel"),"x-error":callback("error")});$("ocrStatus").textContent=isTest?"撮影後、動作テスト結果を確認してください。":"撮影後、認識結果画面を開きます。";location.href="shortcuts://x-callback-url/run-shortcut?"+q.toString().replace(/\+/g,"%20");}
 function receive(payload){if(!payload||!pending||payload.request!==pending)return;pending="";removeStore(sessionKey+":pending");removeStore(sessionKey+":result");if(payload.kind==="success"&&typeof payload.text==="string"&&payload.text.trim()){ $("raw").value=payload.text;regenerate(true);writeStore(setupKey,"ok");setupStatus();$("ocrStatus").textContent="OCR結果を受信しました。候補を選択してください。";}else{$("ocrStatus").textContent=payload.kind==="cancel"?"撮影をキャンセルしました。":"文字を取得できませんでした。再撮影または手動ペーストしてください。";}}
@@ -520,7 +550,7 @@ if(channel)channel.onmessage=e=>{if(e.data&&e.data.relaySelection)receiveSelecti
 window.addEventListener("storage",e=>{if(e.key===sessionKey+":selection")checkSelection();});
 window.addEventListener("focus",checkSelection);window.addEventListener("pageshow",checkSelection);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkSelection();});window.addEventListener("storage",e=>{if(e.key===sessionKey+":result")checkResult();});window.addEventListener("focus",checkResult);window.addEventListener("pageshow",checkResult);document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkResult();});
-$("launchOcr").onclick=()=>launchOcr(false);$("testOcr").onclick=()=>launchOcr(true);setupStatus();refreshFinal();
+$("launchOcr").onclick=()=>launchOcr(false);$("testOcr").onclick=()=>launchOcr(true);setupStatus();refreshFinal();setModeView();
 if(relayRequest){
   try {
     const payload=JSON.parse(sessionStorage.getItem("jan-ocr-direct:"+relayRequest)||"null");
