@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>商品登録スキャナー</title>
+
+<script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 16px;
+  background: #f4f6f8;
+  color: #222;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+
+.container { max-width: 600px; margin: 0 auto; }
+h2 { font-size: 21px; margin: 8px 0 16px; }
+
+button, .file-label {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 10px;
+  padding: 14px;
+  margin: 10px 0;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+}
+
+button:disabled { opacity: .5; cursor: default; }
+.primary { background: #1769aa; color: white; }
+.secondary { background: #e1e7ed; color: #222; }
+.danger { background: #b83232; color: white; }
+.hidden { display: none !important; }
+
+.status {
+  background: white;
+  border-radius: 10px;
+  padding: 12px;
+  margin: 12px 0;
+  white-space: pre-wrap;
+  line-height: 1.5;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.camera-box {
+  position: relative;
+  width: 100%;
+  background: #111;
+  border-radius: 12px;
+  overflow: hidden;
+  aspect-ratio: 4 / 3;
+}
+
+video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #111;
+}
+
+.scan-line {
+  position: absolute;
+  left: 5%;
+  right: 5%;
+  top: 50%;
+  height: 2px;
+  background: #ff3333;
+  box-shadow: 0 0 7px #ff3333;
+  pointer-events: none;
+}
+
+.preview {
+  width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  background: #222;
+  border-radius: 10px;
+  margin-top: 10px;
+}
+
+.mode-buttons { display: flex; gap: 8px; }
+.mode-buttons button { flex: 1; }
+
+.small {
+  font-size: 13px;
+  color: #555;
+  line-height: 1.5;
+}
+
+.candidate-list {
+  margin: 12px 0;
+}
+
+.candidate-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  margin: 8px 0;
+  background: #fff;
+  border: 2px solid #d5dce3;
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.candidate-item input {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+}
+
+.candidate-order {
+  min-width: 22px;
+  color: #1769aa;
+  font-weight: 700;
+}
+
+.candidate-item:has(input:checked) {
+  border-color: #1769aa;
+  background: #eef6fc;
+}
+</style>
+</head>
+
+<body>
+<div class="container">
+
+  <h2>商品登録スキャナー</h2>
+
+  <div class="mode-buttons">
+    <button class="primary" id="barcodeModeButton"
+      onclick="switchMode('barcode')">
+      バーコード読み取り
+    </button>
+
+    <button class="secondary" id="ocrModeButton"
+      onclick="switchMode('ocr')">
+      商品名OCR
+    </button>
+  </div>
+
+  <div id="barcodeArea">
+
+    <div class="status" id="barcodeStatus">
+      「カメラを起動」を押してください。
+    </div>
+
+    <div class="camera-box">
+      <video id="barcodeVideo"
+        autoplay muted playsinline webkit-playsinline></video>
+      <div class="scan-line"></div>
+    </div>
+
+    <button class="primary" id="startCameraButton"
+      onclick="startBarcodeCamera()">
+      カメラを起動
+    </button>
+
+    <button class="secondary hidden" id="retryCameraButton"
+      onclick="startBarcodeCamera()">
+      カメラを再起動
+    </button>
+
+    <button class="danger" onclick="stopBarcodeCamera(true)">
+      カメラを停止
+    </button>
+
+    <p class="small">
+      JAN-13またはJAN-8を赤い線付近に合わせてください。
+      読み取り後、自動的に登録画面へ戻ります。
+    </p>
+  </div>
+
+  <div id="ocrArea" class="hidden">
+
+    <div class="status" id="ocrStatus">
+      商品名が写るように写真を撮影するか、画像を選択してください。
+      写真を選ぶと自動で商品名を読み取ります。
+    </div>
+
+    <label class="file-label primary" for="photoInput">
+      写真を撮影・選択する
+    </label>
+
+    <input id="photoInput"
+      type="file"
+      accept="image/*"
+      capture="environment"
+      class="hidden"
+      onchange="loadPhoto(event)">
+
+    <img id="photoPreview"
+      class="preview hidden"
+      alt="選択した写真">
+
+    <div id="candidateArea" class="hidden">
+      <div class="status">
+        商品名を1行ずつ表示しています。登録する行にチェックを入れてください。
+        複数選択した場合は、チェックした順番につなげます。
+      </div>
+      <div id="candidateList" class="candidate-list"></div>
+      <button class="primary" id="confirmCandidateButton"
+        onclick="sendSelectedCandidate()" disabled>
+        選択した商品名を登録画面に反映
+      </button>
+    </div>
+
+    <button class="secondary hidden"
+      id="retryOcrButton"
+      onclick="recognizePhoto()">
+      もう一度読み取る
+    </button>
+
+  </div>
+
+  <button class="secondary" onclick="returnToApp()">
+    登録画面へ戻る
+  </button>
+
+</div>
+
+<script>
+"use strict";
+
+/* =========================================
+   GASとの接続情報
+========================================= */
+
+const params = new URLSearchParams(location.search);
+
+const mode = params.get("mode") || "barcode";
+const appOrigin = params.get("origin") || "";
+const token = params.get("token") || "";
+
+const video = document.getElementById("barcodeVideo");
+const barcodeStatus = document.getElementById("barcodeStatus");
+const startButton = document.getElementById("startCameraButton");
+const retryButton = document.getElementById("retryCameraButton");
+
+let barcodeReader = null;
+let barcodeControls = null;
+let cameraStarting = false;
+let scanActive = false;
+let sending = false;
+
+let selectedPhoto = null;
+let previewObjectUrl = null;
+
+let ocrSending = false;
+let ocrTimeoutId = null;
+let ocrCandidates = [];
+let selectedCandidateIndices = [];
+
+/* =========================================
+   GASへのメッセージ送信
+========================================= */
+
+function validParentOrigin() {
+  return /^https:\/\/(script\.google\.com|[a-z0-9-]+\.googleusercontent\.com)$/i
+    .test(appOrigin);
+}
+
+function sendToApp(type, data = {}) {
+  if (!validParentOrigin() || !token) {
+    alert("登録画面との接続情報が確認できません。GASから開き直してください。");
+    return false;
+  }
+
+  if (!window.opener || window.opener.closed) {
+    alert("登録画面が見つかりません。登録画面から開き直してください。");
+    return false;
+  }
+
+  window.opener.postMessage({
+    type: type,
+    token: token,
+    ...data
+  }, appOrigin);
+
+  return true;
+}
+
+/* =========================================
+   GASからのOCR結果
+========================================= */
+
+window.addEventListener("message", event => {
+
+  if (!validParentOrigin()) return;
+  if (event.origin !== appOrigin) return;
+  if (!window.opener || event.source !== window.opener) return;
+
+  const data = event.data;
+
+  if (!data || typeof data !== "object") return;
+  if (data.token !== token) return;
+
+  if (data.type === "OCR_RESULT") {
+    ocrSending = false;
+    clearTimeout(ocrTimeoutId);
+
+    const rawLines = Array.isArray(data.lines)
+      ? data.lines
+      : [];
+
+    // GASから返された候補を重複除去して表示する。
+    // productNameのみ返された場合も、候補を1件として表示する。
+    const sourceCandidates = rawLines.length
+      ? rawLines
+      : (data.productName ? [data.productName] : []);
+
+    // OCR結果に複数行が含まれている場合も、改行ごとに候補を分ける。
+    ocrCandidates = [...new Set(
+      sourceCandidates
+        .flatMap(value => String(value || "").split(/\r?\n/))
+        .map(value => value.trim())
+        .filter(Boolean)
+    )];
+
+    selectedCandidateIndices = [];
+
+    if (!ocrCandidates.length) {
+      document.getElementById("ocrStatus").textContent =
+        "商品名を読み取れませんでした。商品名がはっきり写る写真で再度お試しください。";
+
+      document.getElementById("candidateArea").classList.add("hidden");
+      document.getElementById("retryOcrButton")
+        .classList.remove("hidden");
+      return;
+    }
+
+    document.getElementById("ocrStatus").textContent =
+      "商品名を読み取りました。登録する候補を選択してください。";
+
+    renderOcrCandidates();
+    document.getElementById("candidateArea").classList.remove("hidden");
+    document.getElementById("retryOcrButton").classList.add("hidden");
+
+    return;
+  }
+
+  if (data.type === "OCR_RESULT_ERROR") {
+    ocrSending = false;
+    clearTimeout(ocrTimeoutId);
+
+    document.getElementById("ocrStatus").textContent =
+      "Gemini OCRに失敗しました。\n" +
+      String(data.message || "詳細不明のエラー");
+
+    document.getElementById("retryOcrButton")
+      .classList.remove("hidden");
+
+    return;
+  }
+});
+
+/* =========================================
+   モード切り替え
+========================================= */
+
+function switchMode(nextMode) {
+  stopBarcodeCamera(false);
+
+  const url = new URL(location.href);
+  url.searchParams.set("mode", nextMode);
+
+  location.href = url.toString();
+}
+
+function setModeView() {
+  const isBarcode = mode !== "ocr";
+
+  document.getElementById("barcodeArea")
+    .classList.toggle("hidden", !isBarcode);
+
+  document.getElementById("ocrArea")
+    .classList.toggle("hidden", isBarcode);
+
+  document.getElementById("barcodeModeButton").className =
+    isBarcode ? "primary" : "secondary";
+
+  document.getElementById("ocrModeButton").className =
+    isBarcode ? "secondary" : "primary";
+}
+
+/* =========================================
+   バーコード読み取り
+========================================= */
+
+function showCameraError(message) {
+  barcodeStatus.textContent = message;
+
+  startButton.classList.remove("hidden");
+  retryButton.classList.remove("hidden");
+}
+
+async function startBarcodeCamera() {
+  if (cameraStarting) return;
+
+  cameraStarting = true;
+  sending = false;
+  scanActive = false;
+
+  startButton.disabled = true;
+  retryButton.classList.add("hidden");
+
+  barcodeStatus.textContent = "カメラを起動しています…";
+
+  try {
+    await stopBarcodeCamera(false);
+
+    if (!navigator.mediaDevices ||
+        !navigator.mediaDevices.getUserMedia) {
+      throw new Error(
+        "カメラを利用できません。iPhoneのSafariで開いているか確認してください。"
+      );
+    }
+
+    if (!window.ZXing ||
+        !ZXing.BrowserMultiFormatReader) {
+      throw new Error("バーコード読み取りライブラリを読み込めませんでした。");
+    }
+
+    const hints = new Map();
+
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [
+      ZXing.BarcodeFormat.EAN_13,
+      ZXing.BarcodeFormat.EAN_8
+    ]);
+
+    hints.set(ZXing.DecodeHintType.TRY_HARDER, false);
+
+    barcodeReader = new ZXing.BrowserMultiFormatReader(
+      hints,
+      100
+    );
+
+    video.setAttribute("playsinline", "");
+    video.setAttribute("webkit-playsinline", "");
+    video.muted = true;
+    video.autoplay = true;
+
+    scanActive = true;
+    startButton.classList.add("hidden");
+
+    barcodeStatus.textContent =
+      "カメラを起動しています。\nJANコードをカメラに映してください。";
+
+    barcodeControls =
+      await barcodeReader.decodeFromVideoDevice(
+        undefined,
+        video,
+        (result, error) => {
+
+          if (!scanActive || sending) return;
+          if (!result) return;
+
+          const code = String(result.getText() || "")
+            .replace(/\D/g, "");
+
+          if (![8, 13].includes(code.length)) return;
+
+          sending = true;
+          scanActive = false;
+
+          barcodeStatus.textContent =
+            "JANコードを読み取りました。\n" +
+            code +
+            "\n登録画面へ戻ります。";
+
+          sendToApp("JAN_SCANNED", {
+            jan: code,
+            code: code
+          });
+
+          stopBarcodeCamera(false);
+
+          setTimeout(() => window.close(), 300);
+        }
+      );
+
+    if (scanActive) {
+      barcodeStatus.textContent =
+        "カメラ起動完了。\nJANコードを赤い線の付近に合わせてください。";
+    }
+
+  } catch (error) {
+
+    await stopBarcodeCamera(false);
+
+    let message = error && error.message
+      ? error.message
+      : String(error);
+
+    if (error && error.name === "NotAllowedError") {
+      message =
+        "カメラの使用が許可されていません。iPhoneの設定でSafariのカメラを許可してください。";
+    } else if (error && error.name === "NotFoundError") {
+      message = "カメラが見つかりませんでした。";
+    } else if (error && error.name === "NotReadableError") {
+      message =
+        "カメラを起動できません。他のアプリでカメラを使用していないか確認してください。";
+    }
+
+    showCameraError("カメラを起動できませんでした。\n" + message);
+
+  } finally {
+    cameraStarting = false;
+    startButton.disabled = false;
+  }
+}
+
+async function stopBarcodeCamera(showMessage) {
+  scanActive = false;
+
+  if (barcodeControls) {
+    try {
+      barcodeControls.stop();
+    } catch (e) {}
+
+    barcodeControls = null;
+  }
+
+  if (barcodeReader) {
+    try {
+      barcodeReader.reset();
+    } catch (e) {}
+
+    barcodeReader = null;
+  }
+
+  if (video) {
+    try {
+      video.pause();
+    } catch (e) {}
+
+    if (video.srcObject) {
+      const stream = video.srcObject;
+
+      stream.getTracks().forEach(track => {
+        try {
+          track.stop();
+        } catch (e) {}
+      });
+    }
+
+    video.srcObject = null;
+  }
+
+  if (showMessage) {
+    barcodeStatus.textContent = "カメラを停止しました。";
+
+    startButton.classList.remove("hidden");
+    retryButton.classList.add("hidden");
+  }
+}
+
+/* =========================================
+   写真の読み込み
+   写真選択後、自動的にOCRを開始
+========================================= */
+
+function loadPhoto(event) {
+  const file = event.target.files &&
+    event.target.files[0];
+
+  if (!file) return;
+
+  if (!file.type.startsWith("image/")) {
+    document.getElementById("ocrStatus").textContent =
+      "画像ファイルを選択してください。";
+    return;
+  }
+
+  selectedPhoto = file;
+
+  const preview = document.getElementById("photoPreview");
+
+  if (previewObjectUrl) {
+    URL.revokeObjectURL(previewObjectUrl);
+  }
+
+  previewObjectUrl = URL.createObjectURL(file);
+
+  preview.src = previewObjectUrl;
+  preview.classList.remove("hidden");
+
+  document.getElementById("retryOcrButton")
+    .classList.add("hidden");
+
+  document.getElementById("candidateArea").classList.add("hidden");
+  document.getElementById("candidateList").innerHTML = "";
+  document.getElementById("confirmCandidateButton").disabled = true;
+  ocrCandidates = [];
+  selectedCandidateIndices = [];
+
+  document.getElementById("ocrStatus").textContent =
+    "写真を読み込みました。商品名を自動解析します…";
+
+  recognizePhoto();
+}
+
+/* =========================================
+   画像圧縮
+========================================= */
+
+function compressPhoto(file) {
+  return new Promise((resolve, reject) => {
+
+    const reader = new FileReader();
+
+    reader.onerror = () => {
+      reject(new Error("写真を読み込めませんでした。"));
+    };
+
+    reader.onload = () => {
+
+      const image = new Image();
+
+      image.onerror = () => {
+        reject(new Error("写真の画像形式を読み込めませんでした。"));
+      };
+
+      image.onload = () => {
+
+        const maxSide = 1800;
+
+        const scale = Math.min(
+          1,
+          maxSide / Math.max(image.width, image.height)
+        );
+
+        const canvas = document.createElement("canvas");
+
+        canvas.width = Math.round(image.width * scale);
+        canvas.height = Math.round(image.height * scale);
+
+        const context = canvas.getContext("2d");
+
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+
+        context.drawImage(
+          image,
+          0,
+          0,
+          canvas.width,
+          canvas.height
+        );
+
+        let quality = 0.82;
+        let dataUrl = canvas.toDataURL("image/jpeg", quality);
+
+        while (dataUrl.length > 4000000 && quality > 0.50) {
+          quality -= 0.08;
+          dataUrl = canvas.toDataURL("image/jpeg", quality);
+        }
+
+        if (dataUrl.length > 5500000) {
+          reject(
+            new Error("写真のサイズが大きすぎます。小さく撮影してください。")
+          );
+          return;
+        }
+
+        resolve({
+          base64: dataUrl.split(",")[1],
+          mimeType: "image/jpeg"
+        });
+      };
+
+      image.src = reader.result;
+    };
+
+    reader.readAsDataURL(file);
+  });
+}
+
+/* =========================================
+   OCR候補の表示・手動選択
+========================================= */
+
+function renderOcrCandidates() {
+  const list = document.getElementById("candidateList");
+  const confirmButton = document.getElementById("confirmCandidateButton");
+
+  list.innerHTML = "";
+  confirmButton.disabled = true;
+
+  ocrCandidates.forEach((candidate, index) => {
+    const label = document.createElement("label");
+    label.className = "candidate-item";
+
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.name = "ocrCandidate";
+    checkbox.value = String(index);
+
+    const order = document.createElement("span");
+    order.className = "candidate-order";
+
+    const name = document.createElement("span");
+    name.textContent = candidate;
+
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) {
+        // チェックした順番で配列に追加する。
+        selectedCandidateIndices.push(index);
+      } else {
+        selectedCandidateIndices = selectedCandidateIndices.filter(
+          selectedIndex => selectedIndex !== index
+        );
+      }
+
+      updateCandidateSelection();
+    });
+
+    label.appendChild(checkbox);
+    label.appendChild(order);
+    label.appendChild(name);
+    list.appendChild(label);
+  });
+
+  updateCandidateSelection();
+}
+
+function updateCandidateSelection() {
+  const confirmButton = document.getElementById("confirmCandidateButton");
+  const items = document.querySelectorAll("#candidateList .candidate-item");
+
+  items.forEach((item, index) => {
+    const order = item.querySelector(".candidate-order");
+    const selectedOrder = selectedCandidateIndices.indexOf(index);
+    order.textContent = selectedOrder >= 0
+      ? (selectedOrder + 1) + "."
+      : "";
+  });
+
+  confirmButton.disabled = selectedCandidateIndices.length === 0;
+}
+
+function sendSelectedCandidate() {
+  if (!selectedCandidateIndices.length) {
+    document.getElementById("ocrStatus").textContent =
+      "登録する商品名の行を1つ以上選択してください。";
+    return;
+  }
+
+  // 選択した順番で商品名を連結する（間に空白や改行は入れない）。
+  const productName = selectedCandidateIndices
+    .map(index => ocrCandidates[index])
+    .join("");
+
+  document.getElementById("ocrStatus").textContent =
+    "選択した行をつなげて登録画面に反映しています。\n" +
+    productName;
+
+  const sent = sendToApp("OCR_TEXT_SELECTED", {
+    text: productName,
+    productName: productName
+  });
+
+  if (sent) {
+    setTimeout(() => window.close(), 500);
+  }
+}
+
+/* =========================================
+   Gemini OCR
+========================================= */
+
+async function recognizePhoto() {
+  if (!selectedPhoto) {
+    document.getElementById("ocrStatus").textContent =
+      "先に写真を撮影するか選択してください。";
+    return;
+  }
+
+  if (ocrSending) return;
+
+  const status = document.getElementById("ocrStatus");
+  const retryButton = document.getElementById("retryOcrButton");
+
+  retryButton.classList.add("hidden");
+  ocrSending = true;
+
+  status.textContent = "写真を準備しています…";
+
+  try {
+    const image = await compressPhoto(selectedPhoto);
+
+    status.textContent =
+      "Geminiに写真を送信しています…";
+
+    const sent = sendToApp("OCR_IMAGE_SELECTED", {
+      imageBase64: image.base64,
+      mimeType: image.mimeType
+    });
+
+    if (!sent) {
+      throw new Error("登録画面に画像を送信できませんでした。");
+    }
+
+    status.textContent = "Geminiが商品名を自動解析しています…";
+
+    clearTimeout(ocrTimeoutId);
+
+    ocrTimeoutId = setTimeout(() => {
+      if (!ocrSending) return;
+
+      ocrSending = false;
+
+      status.textContent =
+        "解析に時間がかかっています。もう一度読み取ってください。";
+
+      retryButton.classList.remove("hidden");
+    }, 120000);
+
+  } catch (error) {
+    ocrSending = false;
+
+    status.textContent =
+      "画像の送信に失敗しました。\n" +
+      (error.message || error);
+
+    retryButton.classList.remove("hidden");
+  }
+}
+
+/* =========================================
+   登録画面へ戻る
+========================================= */
+
+function returnToApp() {
+  stopBarcodeCamera(false);
+
+  sendToApp("SCANNER_CLOSED");
+
+  setTimeout(() => window.close(), 300);
+}
+
+/* =========================================
+   終了時の処理
+========================================= */
+
+window.addEventListener("pagehide", () => {
+  stopBarcodeCamera(false);
+  clearTimeout(ocrTimeoutId);
+
+  if (previewObjectUrl) {
+    URL.revokeObjectURL(previewObjectUrl);
+    previewObjectUrl = null;
+  }
+});
+
+setModeView();
+
+</script>
+</body>
+</html>
