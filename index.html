@@ -259,7 +259,7 @@ let selectedPhoto = null;
 let previewObjectUrl = null;
 
 let ocrSending = false;
-let ocrTimeoutId = null;
+let ocrWorker = null;
 let ocrCandidates = [];
 let selectedCandidateIndices = [];
 
@@ -291,80 +291,6 @@ function sendToApp(type, data = {}) {
 
   return true;
 }
-
-/* =========================================
-   GASからのOCR結果
-========================================= */
-
-window.addEventListener("message", event => {
-
-  if (!validParentOrigin()) return;
-  if (event.origin !== appOrigin) return;
-  if (!window.opener || event.source !== window.opener) return;
-
-  const data = event.data;
-
-  if (!data || typeof data !== "object") return;
-  if (data.token !== token) return;
-
-  if (data.type === "OCR_RESULT") {
-    ocrSending = false;
-    clearTimeout(ocrTimeoutId);
-
-    const rawLines = Array.isArray(data.lines)
-      ? data.lines
-      : [];
-
-    // GASから返された候補を重複除去して表示する。
-    // productNameのみ返された場合も、候補を1件として表示する。
-    const sourceCandidates = rawLines.length
-      ? rawLines
-      : (data.productName ? [data.productName] : []);
-
-    // OCR結果に複数行が含まれている場合も、改行ごとに候補を分ける。
-    ocrCandidates = [...new Set(
-      sourceCandidates
-        .flatMap(value => String(value || "").split(/\r?\n/))
-        .map(value => value.trim())
-        .filter(Boolean)
-    )];
-
-    selectedCandidateIndices = [];
-
-    if (!ocrCandidates.length) {
-      document.getElementById("ocrStatus").textContent =
-        "商品名を読み取れませんでした。商品名がはっきり写る写真で再度お試しください。";
-
-      document.getElementById("candidateArea").classList.add("hidden");
-      document.getElementById("retryOcrButton")
-        .classList.remove("hidden");
-      return;
-    }
-
-    document.getElementById("ocrStatus").textContent =
-      "商品名を読み取りました。登録する候補を選択してください。";
-
-    renderOcrCandidates();
-    document.getElementById("candidateArea").classList.remove("hidden");
-    document.getElementById("retryOcrButton").classList.add("hidden");
-
-    return;
-  }
-
-  if (data.type === "OCR_RESULT_ERROR") {
-    ocrSending = false;
-    clearTimeout(ocrTimeoutId);
-
-    document.getElementById("ocrStatus").textContent =
-      "Gemini OCRに失敗しました。\n" +
-      String(data.message || "詳細不明のエラー");
-
-    document.getElementById("retryOcrButton")
-      .classList.remove("hidden");
-
-    return;
-  }
-});
 
 /* =========================================
    モード切り替え
@@ -573,6 +499,7 @@ async function stopBarcodeCamera(showMessage) {
 ========================================= */
 
 function loadPhoto(event) {
+  if (ocrSending) return;
   const file = event.target.files &&
     event.target.files[0];
 
@@ -585,6 +512,7 @@ function loadPhoto(event) {
   }
 
   selectedPhoto = file;
+  event.target.value = "";
 
   const preview = document.getElementById("photoPreview");
 
@@ -610,82 +538,6 @@ function loadPhoto(event) {
     "写真を読み込みました。商品名を自動解析します…";
 
   recognizePhoto();
-}
-
-/* =========================================
-   画像圧縮
-========================================= */
-
-function compressPhoto(file) {
-  return new Promise((resolve, reject) => {
-
-    const reader = new FileReader();
-
-    reader.onerror = () => {
-      reject(new Error("写真を読み込めませんでした。"));
-    };
-
-    reader.onload = () => {
-
-      const image = new Image();
-
-      image.onerror = () => {
-        reject(new Error("写真の画像形式を読み込めませんでした。"));
-      };
-
-      image.onload = () => {
-
-        const maxSide = 1800;
-
-        const scale = Math.min(
-          1,
-          maxSide / Math.max(image.width, image.height)
-        );
-
-        const canvas = document.createElement("canvas");
-
-        canvas.width = Math.round(image.width * scale);
-        canvas.height = Math.round(image.height * scale);
-
-        const context = canvas.getContext("2d");
-
-        context.fillStyle = "#ffffff";
-        context.fillRect(0, 0, canvas.width, canvas.height);
-
-        context.drawImage(
-          image,
-          0,
-          0,
-          canvas.width,
-          canvas.height
-        );
-
-        let quality = 0.82;
-        let dataUrl = canvas.toDataURL("image/jpeg", quality);
-
-        while (dataUrl.length > 4000000 && quality > 0.50) {
-          quality -= 0.08;
-          dataUrl = canvas.toDataURL("image/jpeg", quality);
-        }
-
-        if (dataUrl.length > 5500000) {
-          reject(
-            new Error("写真のサイズが大きすぎます。小さく撮影してください。")
-          );
-          return;
-        }
-
-        resolve({
-          base64: dataUrl.split(",")[1],
-          mimeType: "image/jpeg"
-        });
-      };
-
-      image.src = reader.result;
-    };
-
-    reader.readAsDataURL(file);
-  });
 }
 
 /* =========================================
@@ -778,64 +630,60 @@ function sendSelectedCandidate() {
 }
 
 /* =========================================
-   Gemini OCR
+   Tesseract.js OCR（ブラウザ内処理）
 ========================================= */
+let ocrLibraryPromise;
+function loadOcrLibrary() {
+  if (window.Tesseract) return Promise.resolve();
+  if (!ocrLibraryPromise) {
+    ocrLibraryPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js";
+      script.onload = resolve;
+      script.onerror = () => { script.remove(); reject(new Error("OCRライブラリを取得できませんでした。")); };
+      document.head.appendChild(script);
+    }).catch(error => { ocrLibraryPromise = null; throw error; });
+  }
+  return ocrLibraryPromise;
+}
 
 async function recognizePhoto() {
-  if (!selectedPhoto) {
-    document.getElementById("ocrStatus").textContent =
-      "先に写真を撮影するか選択してください。";
-    return;
-  }
-
-  if (ocrSending) return;
-
   const status = document.getElementById("ocrStatus");
-  const retryButton = document.getElementById("retryOcrButton");
-
-  retryButton.classList.add("hidden");
+  if (!selectedPhoto) { status.textContent = "先に写真を撮影するか選択してください。"; return; }
+  if (ocrSending) return;
+  const retry = document.getElementById("retryOcrButton");
+  const input = document.getElementById("photoInput");
+  const area = document.getElementById("candidateArea");
   ocrSending = true;
-
-  status.textContent = "写真を準備しています…";
-
+  input.disabled = true;
+  retry.classList.add("hidden");
+  area.classList.add("hidden");
+  status.textContent = "文字認識エンジンを準備しています…（初回は学習データを取得します）";
   try {
-    const image = await compressPhoto(selectedPhoto);
-
-    status.textContent =
-      "Geminiに写真を送信しています…";
-
-    const sent = sendToApp("OCR_IMAGE_SELECTED", {
-      imageBase64: image.base64,
-      mimeType: image.mimeType
+    await loadOcrLibrary();
+    ocrWorker = await Tesseract.createWorker(["jpn", "eng"], 1, {
+      logger: m => {
+        const percent = Math.round((m.progress || 0) * 100);
+        status.textContent = m.status === "recognizing text"
+          ? `文字を読み取っています… ${percent}%`
+          : `文字認識エンジンを準備しています… ${percent}%`;
+      }
     });
-
-    if (!sent) {
-      throw new Error("登録画面に画像を送信できませんでした。");
-    }
-
-    status.textContent = "Geminiが商品名を自動解析しています…";
-
-    clearTimeout(ocrTimeoutId);
-
-    ocrTimeoutId = setTimeout(() => {
-      if (!ocrSending) return;
-
-      ocrSending = false;
-
-      status.textContent =
-        "解析に時間がかかっています。もう一度読み取ってください。";
-
-      retryButton.classList.remove("hidden");
-    }, 120000);
-
+    await ocrWorker.setParameters({ tessedit_pageseg_mode: "11" });
+    const { data } = await ocrWorker.recognize(selectedPhoto);
+    ocrCandidates = [...new Set(data.text.split(/\r?\n/).map(s => s.trim()).filter(Boolean))];
+    selectedCandidateIndices = [];
+    if (!ocrCandidates.length) throw new Error("文字を読み取れませんでした。商品名が大きく写る写真でお試しください。");
+    renderOcrCandidates();
+    area.classList.remove("hidden");
+    status.textContent = "文字を読み取りました。商品名に使う行を選択してください。";
   } catch (error) {
+    status.textContent = "文字認識に失敗しました。\n" + (error.message || error);
+  } finally {
+    if (ocrWorker) { try { await ocrWorker.terminate(); } catch (_) {} ocrWorker = null; }
     ocrSending = false;
-
-    status.textContent =
-      "画像の送信に失敗しました。\n" +
-      (error.message || error);
-
-    retryButton.classList.remove("hidden");
+    input.disabled = false;
+    retry.classList.remove("hidden");
   }
 }
 
@@ -857,7 +705,7 @@ function returnToApp() {
 
 window.addEventListener("pagehide", () => {
   stopBarcodeCamera(false);
-  clearTimeout(ocrTimeoutId);
+  if (ocrWorker) ocrWorker.terminate().catch(() => {});
 
   if (previewObjectUrl) {
     URL.revokeObjectURL(previewObjectUrl);
