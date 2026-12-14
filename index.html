@@ -197,21 +197,19 @@ textarea {width:100%;min-height:115px;padding:12px;border:1px solid #bbb;border-
   </div>
 
   <div id="ocrArea" class="hidden">
-    <div class="status" id="ocrStatus" role="status">ショートカットを起動して商品を撮影してください。</div>
+    <div class="status hidden" id="ocrStatus" role="status"></div>
     <button class="primary" id="launchOcr">商品名を読み取る・撮影</button>
     <details class="section" id="setup"><summary>OCR初期設定・再設定</summary>
       <p class="small">初回のみ専用ショートカット「商品登録OCR」を追加してください。追加後は「商品名を読み取る・撮影」を押してください。</p>
       <button class="secondary" id="installOcr">ショートカットを追加する</button>
     </details>
-    <div class="section"><h3>① 認識結果（編集可能）</h3>
-      <textarea id="raw" placeholder="認識結果が自動入力されます。手動ペーストも可能です。"></textarea>
-      <button class="secondary" id="regen">候補を再出力</button><p id="dirty" role="status" class="small"></p>
+    <div id="ocrResultArea" class="hidden">
+      <div class="section"><h3>① 商品名に使用する文字を順番に選択</h3><div id="candidateList"></div>
+        <button class="secondary" id="resetSelection">選択をリセット</button>
+      </div>
+      <div class="section"><h3>② 文字の結合方法（スペース）</h3><div class="seg" role="group" aria-label="スペース"><button id="noSpace" class="primary" aria-pressed="true">なし</button><button id="withSpace" class="secondary" aria-pressed="false">あり</button></div></div>
+      <div class="section"><h3>③ 商品名の最終確認</h3><textarea id="finalName" placeholder="結合された商品名を自由に編集できます。"></textarea><p class="small" id="abbrPreview"></p><button class="primary" id="confirmCandidateButton" disabled>商品登録画面に反映</button></div>
     </div>
-    <div class="section"><h3>② 商品名に使用する文字を順番に選択</h3><div id="candidateList"></div>
-      <button class="secondary" id="resetSelection">選択をリセット</button>
-    </div>
-    <div class="section"><h3>文字の結合方法（スペース）</h3><div class="seg" role="group" aria-label="スペース"><button id="noSpace" class="primary" aria-pressed="true">なし</button><button id="withSpace" class="secondary" aria-pressed="false">あり</button></div></div>
-    <div class="section"><h3>③ 商品名の最終確認</h3><textarea id="finalName" placeholder="結合された商品名を自由に編集できます。"></textarea><p class="small" id="abbrPreview"></p><button class="primary" id="confirmCandidateButton" disabled>商品登録画面に反映</button></div>
   </div>
 
   <button class="secondary" onclick="returnToApp()">
@@ -490,7 +488,7 @@ async function stopBarcodeCamera(showMessage) {
 const SHORTCUT_NAME = "商品登録OCR";
 const SHORTCUT_SHARE_URL = "https://www.icloud.com/shortcuts/99cc3d96779a4fa294b37aab77c461cf";
 const $ = id => document.getElementById(id);
-let lines = [], chosen = [], generatedRaw = "", separator = "", finalEdited = false;
+let lines = [], chosen = [], separator = "", finalEdited = false;
 const sessionKey = "jan-apple-ocr:" + token;
 let pending = "";
 let relayRequest = params.get("relay") || "";
@@ -500,20 +498,28 @@ try { if(token && typeof BroadcastChannel !== "undefined") channel = new Broadca
 function readStore(key){try{return localStorage.getItem(key);}catch(_){return null;}}
 function writeStore(key,value){try{localStorage.setItem(key,value);return true;}catch(_){return false;}}
 function removeStore(key){try{localStorage.removeItem(key);}catch(_){}}
-function refreshFinal(){ const dirty=$("raw").value!==generatedRaw; $("dirty").textContent=dirty?"入力欄を編集しました。候補を再出力してください。":""; $("confirmCandidateButton").disabled=dirty||!$("finalName").value.trim(); $("abbrPreview").textContent="略称（参考）："+Array.from($("finalName").value.replace(/\s+/g,"")).slice(0,18).join(""); }
+function refreshFinal(){ $("confirmCandidateButton").disabled=!lines.length||!$("finalName").value.trim(); $("abbrPreview").textContent="略称（参考）："+Array.from($("finalName").value.replace(/\s+/g,"")).slice(0,18).join(""); }
 function rebuildFinal(){ if(finalEdited && !confirm("最終確認欄の手修正を、選択内容で置き換えますか？")) return false; finalEdited=false; $("finalName").value=chosen.map(i=>lines[i]).join(separator); refreshFinal(); return true; }
 function render(){const root=$("candidateList");root.replaceChildren();lines.forEach((line,i)=>{const label=document.createElement("label"),box=document.createElement("input"),order=document.createElement("span"),name=document.createElement("span");label.className="candidate-item";box.type="checkbox";box.checked=chosen.includes(i);order.className="candidate-order";order.textContent=box.checked?String(chosen.indexOf(i)+1):"";name.textContent=line;box.onchange=()=>{const old=chosen;chosen=box.checked?[...chosen,i]:chosen.filter(n=>n!==i);if(!rebuildFinal())chosen=old;render();};label.append(box,order,name);root.append(label);});}
-function regenerate(force=false){if(!force && finalEdited&&!confirm("手修正した商品名と選択状態をリセットしますか？"))return;generatedRaw=$("raw").value;lines=generatedRaw.split(/\r\n|\r|\n/).map(s=>s.trim()).filter(Boolean);chosen=[];finalEdited=false;$("finalName").value="";render();refreshFinal();}
+function applyOcrResult(text){
+  const nextLines=String(text || "").split(/\r\n|\r|\n/).map(s=>s.trim()).filter(Boolean);
+  if(!nextLines.length)return false;
+  lines=nextLines;chosen=[];finalEdited=false;$("finalName").value="";
+  render();refreshFinal();$("ocrResultArea").classList.remove("hidden");
+  return true;
+}
+function showOcrStatus(message){$("ocrStatus").textContent=message;$("ocrStatus").classList.toggle("hidden",!message);}
+
 function setSpace(value){const old=separator;separator=value;if(!rebuildFinal())separator=old;for(const [id,v] of [["noSpace",""],["withSpace"," "]]){$(id).className=separator===v?"primary":"secondary";$(id).setAttribute("aria-pressed",String(separator===v));}}
-$("noSpace").onclick=()=>setSpace("");$("withSpace").onclick=()=>setSpace(" ");$("regen").onclick=()=>regenerate();$("raw").oninput=refreshFinal;$("finalName").oninput=()=>{finalEdited=true;refreshFinal();};$("resetSelection").onclick=()=>{const old=chosen;chosen=[];if(!rebuildFinal())chosen=old;render();};
+$("noSpace").onclick=()=>setSpace("");$("withSpace").onclick=()=>setSpace(" ");$("finalName").oninput=()=>{finalEdited=true;refreshFinal();};$("resetSelection").onclick=()=>{const old=chosen;chosen=[];if(!rebuildFinal())chosen=old;render();};
 function closeAfterOcrSelection(){
-  $("ocrStatus").textContent = "商品登録画面へ戻ります…";
+  showOcrStatus("商品登録画面へ戻ります…");
   setTimeout(() => {
     try { window.close(); } catch (_) {}
   }, 250);
 }
 $("confirmCandidateButton").onclick=()=>{
-  if($("raw").value!==generatedRaw)return;
+  if(!lines.length)return;
   const text=$("finalName").value.trim();
   if(text&&sendToApp("OCR_TEXT_SELECTED",{text})){
     $("ocrStatus").textContent="商品登録画面へ反映しました。戻ります…";
@@ -521,8 +527,8 @@ $("confirmCandidateButton").onclick=()=>{
   }
 };
 $("installOcr").onclick=()=>{if(!/^https:\/\/www\.icloud\.com\/shortcuts\/[a-zA-Z0-9]+$/.test(SHORTCUT_SHARE_URL)){alert("配布リンクが未設定です。管理者に確認してください。");return;}window.open(SHORTCUT_SHARE_URL,"_blank","noopener");};
-function launchOcr(){if(!token||!validParentOrigin()){alert("商品登録画面から開いてください。");return;}if(($("raw").value||$("finalName").value)&&!confirm("新しい撮影結果で現在の候補を置き換えますか？"))return;pending=crypto.randomUUID();activeProduction=pending;writeStore(sessionKey+":pending",pending);const callback=kind=>{const u=new URL("ocr-return.html",location.href);u.searchParams.set("session",token);u.searchParams.set("request",pending);u.searchParams.set("callback",kind);u.searchParams.set("purpose","production");u.searchParams.set("origin",appOrigin);if(relayRequest)u.searchParams.set("root",relayRequest);return u.href;};const q=new URLSearchParams({name:SHORTCUT_NAME,"x-success":callback("success"),"x-cancel":callback("cancel"),"x-error":callback("error")});$("ocrStatus").textContent="撮影後、認識結果画面を開きます。";location.href="shortcuts://x-callback-url/run-shortcut?"+q.toString().replace(/\+/g,"%20");}
-function receive(payload){if(!payload||!pending||payload.request!==pending)return;pending="";removeStore(sessionKey+":pending");removeStore(sessionKey+":result");if(payload.kind==="success"&&typeof payload.text==="string"&&payload.text.trim()){ $("raw").value=payload.text;regenerate(true);$("ocrStatus").textContent="OCR結果を受信しました。候補を選択してください。";}else{$("ocrStatus").textContent=payload.kind==="cancel"?"撮影をキャンセルしました。":"文字を取得できませんでした。再撮影または手動ペーストしてください。";}}
+function launchOcr(){if(!token||!validParentOrigin()){alert("商品登録画面から開いてください。");return;}if((lines.length||$("finalName").value)&&!confirm("新しい撮影結果で現在の候補を置き換えますか？"))return;pending=crypto.randomUUID();activeProduction=pending;writeStore(sessionKey+":pending",pending);const callback=kind=>{const u=new URL("ocr-return.html",location.href);u.searchParams.set("session",token);u.searchParams.set("request",pending);u.searchParams.set("callback",kind);u.searchParams.set("purpose","production");u.searchParams.set("origin",appOrigin);if(relayRequest)u.searchParams.set("root",relayRequest);return u.href;};const q=new URLSearchParams({name:SHORTCUT_NAME,"x-success":callback("success"),"x-cancel":callback("cancel"),"x-error":callback("error")});showOcrStatus("撮影後、認識結果画面を開きます。");location.href="shortcuts://x-callback-url/run-shortcut?"+q.toString().replace(/\+/g,"%20");}
+function receive(payload){if(!payload||!pending||payload.request!==pending)return;pending="";removeStore(sessionKey+":pending");removeStore(sessionKey+":result");if(payload.kind==="success"&&typeof payload.text==="string"&&payload.text.trim()){ applyOcrResult(payload.text);showOcrStatus("");}else{showOcrStatus(payload.kind==="cancel"?"撮影をキャンセルしました。":"文字を取得できませんでした。再撮影してください。");}}
 function checkResult(){const value=readStore(sessionKey+":result");if(value){try{receive(JSON.parse(value));}catch(_){}}}
 function receiveSelection(payload){
   if(!payload||!activeProduction||payload.request!==activeProduction||relayRequest)return;
@@ -544,8 +550,8 @@ if(relayRequest){
     const payload=JSON.parse(sessionStorage.getItem("jan-ocr-direct:"+relayRequest)||"null");
     sessionStorage.removeItem("jan-ocr-direct:"+relayRequest);
     if(payload&&payload.kind==="success"&&typeof payload.text==="string"&&payload.text.trim()){
-      $("raw").value=payload.text;regenerate(true);
-      $("ocrStatus").textContent="OCR結果を受信しました。候補を選択してください。";
+      applyOcrResult(payload.text);
+      showOcrStatus("");
     }
   }catch(_){}
   document.getElementById("setup").open=false;
