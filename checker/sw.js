@@ -1,5 +1,5 @@
 /* =========================================================
-   商品登録チェック
+   登録チェック
    Service Worker
    オフライン対応版 v6
 ========================================================= */
@@ -13,7 +13,7 @@
 ========================================================= */
 
 const CACHE_PREFIX = 'jan-scanner-integrated-checker:';
-const CACHE_NAME = CACHE_PREFIX + 'v2';
+const CACHE_NAME = CACHE_PREFIX + 'v3';
 
 
 /* =========================================================
@@ -277,6 +277,10 @@ self.addEventListener(
 
         // Registration/OCR pages and third-party requests are outside this cache.
         if (url.origin !== self.location.origin || !url.href.startsWith(self.registration.scope)) return;
+        if (request.mode === 'navigate') {
+            event.respondWith(fetch(request).catch(() => caches.open(CACHE_NAME).then(cache => cache.match('./index.html'))));
+            return;
+        }
         event.respondWith(
             caches.open(CACHE_NAME).then(cache => cache.match(request))
                 .then(
