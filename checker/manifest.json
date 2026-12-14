@@ -1,6 +1,6 @@
 {
-  "name": "商品登録チェック",
-  "short_name": "商品チェック",
+  "name": "登録チェック",
+  "short_name": "登録チェック",
   "description": "JANコード・商品名・ふりがなで商品登録内容を確認するオフライン対応Webアプリ",
   "start_url": "./index.html",
   "scope": "./",
