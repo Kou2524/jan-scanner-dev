@@ -8,7 +8,7 @@
         content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     >
 
-    <title>商品登録チェック</title>
+    <title>登録チェック</title>
 
     <link rel="manifest" href="./manifest.json">
     <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
@@ -1162,11 +1162,11 @@
 
 
 <nav class="app-switch" aria-label="アプリ切り替え">
-  <a id="backToRegister" aria-disabled="true">商品登録</a>
-  <a id="backToAssignment" aria-disabled="true">JANコードのみ</a>
-  <span aria-current="page">商品登録チェック</span>
+  <a id="backToRegister" href="https://script.google.com/a/macros/iconia.co.jp/s/AKfycbzcngYa4KvzP_BWrBfWRK3taHa7e1W88XegJ8ZEMjUvVPFQ3ncilxfjuloksv1IBsMU7A/exec">商品登録</a>
+  <a id="backToAssignment" href="https://script.google.com/a/macros/iconia.co.jp/s/AKfycbzcngYa4KvzP_BWrBfWRK3taHa7e1W88XegJ8ZEMjUvVPFQ3ncilxfjuloksv1IBsMU7A/exec?page=assignment">JANコードのみ</a>
+  <span aria-current="page">登録チェック</span>
 </nav>
-<div id="registerFallback" hidden style="max-width:560px;margin:0 auto 14px;font-size:13px">商品登録アプリのGAS画面から商品登録チェックを開いてください。</div>
+<div id="registerFallback" hidden style="max-width:560px;margin:0 auto 14px;font-size:13px">商品登録アプリのGAS画面から登録チェックを開いてください。</div>
 
 <div class="container">
 
@@ -1178,7 +1178,7 @@
     <div class="header-area">
 
         <h1>
-            商品登録チェック
+            登録チェック
         </h1>
 
         <div
@@ -5462,7 +5462,7 @@ if ('serviceWorker' in navigator) {
         function() {
 
             navigator.serviceWorker
-                .register('./sw.js?v=integrated2', {scope:'./'})
+                .register('./sw.js?v=integrated3', {scope:'./'})
                 .then(
                     function(registration) {
 
@@ -5501,11 +5501,14 @@ if ('serviceWorker' in navigator) {
     } catch (_) {}
     return '';
   }
-  let returnUrl = validateReturn(params.get('return') || '');
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const DEFAULT_GAS_URL = 'https://script.google.com/a/macros/iconia.co.jp/s/AKfycbzcngYa4KvzP_BWrBfWRK3taHa7e1W88XegJ8ZEMjUvVPFQ3ncilxfjuloksv1IBsMU7A/exec';
+  let returnUrl = validateReturn(params.get('return') || '') || validateReturn(fragment.get('return') || '');
   try {
-    if (returnUrl) sessionStorage.setItem('jan-integrated-return-url', returnUrl);
-    else if (!params.has('return')) returnUrl = validateReturn(sessionStorage.getItem('jan-integrated-return-url') || '');
+    if (returnUrl) localStorage.setItem('jan-integrated-return-url', returnUrl);
+    else returnUrl = validateReturn(localStorage.getItem('jan-integrated-return-url') || '') || validateReturn(sessionStorage.getItem('jan-integrated-return-url') || '');
   } catch (_) {}
+  returnUrl = returnUrl || validateReturn(DEFAULT_GAS_URL);
   if (!returnUrl) {
     document.getElementById('registerFallback').hidden = false;
     return;
